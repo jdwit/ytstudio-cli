@@ -211,6 +211,14 @@ def brand_path(name: str | None = None) -> Path:
     return profile_dir(name or get_active_profile()) / "brand.md"
 
 
+def policy_path(name: str | None = None) -> Path:
+    return profile_dir(name or get_active_profile()) / "moderation.md"
+
+
+def moderation_log_path(name: str | None = None) -> Path:
+    return profile_dir(name or get_active_profile()) / "moderation-log.jsonl"
+
+
 def list_profiles() -> list[str]:
     if not PROFILES_DIR.exists():
         return []
@@ -282,6 +290,44 @@ def save_brand(name: str, text: str) -> None:
     _ensure_profile_dir(name)
     # Owner-only, same as credentials: brand voice can carry private channel strategy.
     _write_private(brand_path(name), text)
+
+
+def load_policy(name: str | None = None) -> str | None:
+    path = policy_path(name)
+    if not path.exists():
+        return None
+    return path.read_text()
+
+
+def save_policy(name: str, text: str) -> None:
+    _ensure_profile_dir(name)
+    _write_private(policy_path(name), text)
+
+
+def append_moderation_log(records: list[dict], name: str | None = None) -> None:
+    """Append JSONL records and fsync, so they survive a crash during the API call."""
+    target = _ensure_profile_dir(name or get_active_profile())
+    path = target / moderation_log_path(name).name
+    data = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, data.encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def read_moderation_log(name: str | None = None) -> list[dict]:
+    path = moderation_log_path(name)
+    if not path.exists():
+        return []
+    records = []
+    for line in path.read_text().splitlines():
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue  # a torn last line must not block recovery
+    return records
 
 
 def migrate_legacy_credentials() -> bool:

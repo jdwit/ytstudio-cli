@@ -11,23 +11,6 @@ from ytstudio.main import app
 runner = CliRunner()
 
 
-@pytest.fixture
-def temp_config(tmp_path, monkeypatch):
-    config_dir = tmp_path / ".config" / "ytstudio-cli"
-    config_dir.mkdir(parents=True)
-
-    monkeypatch.delenv(config.PROFILE_ENV_VAR, raising=False)
-
-    with (
-        patch.object(config, "CONFIG_DIR", config_dir),
-        patch.object(config, "CLIENT_SECRETS_FILE", config_dir / "client_secrets.json"),
-        patch.object(config, "PROFILES_DIR", config_dir / "profiles"),
-        patch.object(config, "STATE_FILE", config_dir / "state.json"),
-        patch.object(config, "LEGACY_CREDENTIALS_FILE", config_dir / "credentials.json"),
-    ):
-        yield config_dir
-
-
 def _make_profile(name, title=None):
     config.save_credentials({"token": "x"}, name=name)
     config.save_profile_meta(name, {"title": title or f"{name} channel"})
@@ -219,3 +202,68 @@ class TestProfileBrand:
         assert result.exit_code == 0
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert path.read_text() == "edited by editor"
+
+
+class TestProfilePolicy:
+    def test_policy_path_helper(self, temp_config):
+        path = config.policy_path("work")
+        assert path.name == "moderation.md"
+        assert path.parent == config.profile_dir("work")
+
+    def test_set_and_show_verbatim(self, temp_config, tmp_path):
+        _make_profile("work")
+        config.set_active_profile("work")
+        src = tmp_path / "policy.md"
+        src.write_text("# Policy\n- Reject crypto bait.\n")
+
+        assert runner.invoke(app, ["profile", "policy", "set", "--file", str(src)]).exit_code == 0
+        result = runner.invoke(app, ["profile", "policy", "show"])
+        assert result.exit_code == 0
+        assert result.stdout == "# Policy\n- Reject crypto bait.\n\n"
+
+    def test_separate_from_brand(self, temp_config, tmp_path):
+        _make_profile("work")
+        config.set_active_profile("work")
+        src = tmp_path / "policy.md"
+        src.write_text("policy text")
+        runner.invoke(app, ["profile", "policy", "set", "--file", str(src)])
+        assert config.load_policy("work") == "policy text"
+        assert config.load_brand("work") is None
+
+    def test_show_missing(self, temp_config):
+        _make_profile("work")
+        config.set_active_profile("work")
+        result = runner.invoke(app, ["profile", "policy", "show"])
+        assert result.exit_code == 1
+        assert "No moderation policy" in result.stdout
+        assert "profile policy edit" in result.stdout
+
+    def test_edit_seeds_template_owner_only(self, temp_config):
+        _make_profile("work")
+        config.set_active_profile("work")
+        with patch("ytstudio.commands.profile.subprocess.run") as run:
+            result = runner.invoke(app, ["profile", "policy", "edit"])
+        assert result.exit_code == 0
+        run.assert_called_once()
+        path = config.policy_path("work")
+        assert "Moderation policy" in path.read_text()
+        if os.name == "posix":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+class TestModerationLog:
+    def test_append_and_read(self, temp_config):
+        _make_profile("work")
+        config.append_moderation_log([{"id": "a"}, {"id": "b"}], name="work")
+        config.append_moderation_log([{"id": "c"}], name="work")
+        assert [r["id"] for r in config.read_moderation_log("work")] == ["a", "b", "c"]
+        if os.name == "posix":
+            mode = stat.S_IMODE(config.moderation_log_path("work").stat().st_mode)
+            assert mode == 0o600
+
+    def test_torn_line_is_skipped(self, temp_config):
+        _make_profile("work")
+        config.append_moderation_log([{"id": "a"}], name="work")
+        with config.moderation_log_path("work").open("a") as fh:
+            fh.write('{"id": "b"')
+        assert [r["id"] for r in config.read_moderation_log("work")] == ["a"]
