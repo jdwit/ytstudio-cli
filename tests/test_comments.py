@@ -1,13 +1,71 @@
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
+import pytest
 from googleapiclient.errors import HttpError
 from typer.testing import CliRunner
 
+from tests.conftest import MOCK_CHANNEL, MOCK_COMMENT
+from ytstudio import config
 from ytstudio.main import app
 from ytstudio.ui import time_ago
 
 runner = CliRunner()
+
+OWNER_ID = MOCK_CHANNEL["id"]
+
+
+def _thread(cid, text="hello there", author="Someone", channel="UC_x", video="vid1", **extra):
+    snippet = {
+        "authorDisplayName": author,
+        "authorChannelId": {"value": channel},
+        "textOriginal": text,
+        "likeCount": 0,
+        "publishedAt": extra.pop("published_at", "2026-01-20T15:00:00Z"),
+        "videoId": video,
+    }
+    item = {
+        "id": cid,
+        "snippet": {
+            "topLevelComment": {"id": cid, "snippet": snippet},
+            "totalReplyCount": extra.pop("total_replies", 0),
+        },
+    }
+    if "replies" in extra:
+        item["replies"] = {"comments": extra.pop("replies")}
+    return item
+
+
+def _reply(channel):
+    return {"snippet": {"authorChannelId": {"value": channel}}}
+
+
+def _request(response):
+    req = MagicMock()
+    if isinstance(response, Exception):
+        req.execute.side_effect = response
+    else:
+        req.execute.return_value = response
+    return req
+
+
+def _route(mock_method, fn):
+    """Answer each list(**kwargs) call with fn(kwargs)."""
+    mock_method.side_effect = lambda **kw: _request(fn(kw))
+
+
+def _http_error(status=500, reason="backendError"):
+    resp = MagicMock()
+    resp.status = status
+    body = json.dumps({"error": {"errors": [{"reason": reason}], "message": reason}})
+    return HttpError(resp, body.encode())
+
+
+@pytest.fixture
+def profile(temp_config):
+    config.save_credentials({"token": "x"}, name="default")
+    return temp_config
 
 
 class TestTimeAgo:
@@ -19,7 +77,7 @@ class TestTimeAgo:
         assert "5h ago" in time_ago(hours_ago)
 
 
-class TestCommentsCommands:
+class TestCommentsList:
     def test_list_channel_wide(self, mock_auth):
         result = runner.invoke(app, ["comments", "list"])
         assert result.exit_code == 0
@@ -49,8 +107,167 @@ class TestCommentsCommands:
         assert '"id": "UgwComment123"' in result.stdout
         assert '"author": "Test User"' in result.stdout
 
-    def test_publish_comments(self, mock_auth):
-        result = runner.invoke(app, ["comments", "publish", "UgwComment123", "UgwComment456"])
+    def test_status_applies_with_video_filter(self, mock_auth):
+        result = runner.invoke(app, ["comments", "list", "-v", "vid1", "--status", "held"])
+        assert result.exit_code == 0
+        kwargs = mock_auth.commentThreads.return_value.list.call_args.kwargs
+        assert kwargs["videoId"] == "vid1"
+        assert kwargs["moderationStatus"] == "heldForReview"
+
+    def test_paginates_past_100(self, mock_auth):
+        pages = {
+            None: {"items": [_thread(f"a{i}") for i in range(100)], "nextPageToken": "p2"},
+            "p2": {"items": [_thread(f"b{i}") for i in range(100)], "nextPageToken": "p3"},
+            "p3": {"items": [_thread(f"c{i}") for i in range(100)]},
+        }
+        method = mock_auth.commentThreads.return_value.list
+        _route(method, lambda kw: pages[kw.get("pageToken")])
+
+        result = runner.invoke(app, ["comments", "list", "-n", "150", "-o", "json"])
+
+        assert result.exit_code == 0
+        assert len(json.loads(result.stdout)) == 150
+        assert method.call_count == 2  # stops once the limit is reached
+
+    def test_paginates_until_last_page(self, mock_auth):
+        pages = {
+            None: {"items": [_thread(f"a{i}") for i in range(100)], "nextPageToken": "p2"},
+            "p2": {"items": [_thread(f"b{i}") for i in range(30)]},
+        }
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: pages[kw.get("pageToken")])
+        result = runner.invoke(app, ["comments", "list", "-n", "500", "-o", "json"])
+        assert len(json.loads(result.stdout)) == 130
+
+    def test_json_signals(self, mock_auth):
+        items = [
+            _thread("s1", "Win a prize at https://scam.example.com/x now", channel="UC_a"),
+            _thread("s2", "WIN a prize at https://scam.example.com/x now!!", "B", "UC_b", "vid2"),
+            _thread("imp", "message me on telegram", "@TestChannel", "UC_fake"),
+            _thread("own", "pinned note", "@testchannel", OWNER_ID),
+            _thread("yt", "see https://youtu.be/abc", channel="UC_c"),
+        ]
+        items[1]["snippet"]["topLevelComment"]["snippet"]["publishedAt"] = "2026-01-21T00:00:00Z"
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": items})
+
+        result = runner.invoke(app, ["comments", "list", "-o", "json"])
+
+        rows = {r["id"]: r for r in json.loads(result.stdout)}
+        assert rows["s1"]["has_link"] and rows["s1"]["off_channel_link"]
+        assert rows["s1"]["link_hosts"] == ["scam.example.com"]
+        assert rows["s1"]["duplicate_of"] is None
+        assert rows["s2"]["duplicate_of"] == "s1"
+        assert rows["s1"]["author_channel_id"] == "UC_a"
+        assert rows["imp"]["impersonation_suspect"] is True
+        assert rows["own"]["impersonation_suspect"] is False
+        assert rows["yt"]["has_link"] and not rows["yt"]["off_channel_link"]
+
+    def test_comments_disabled(self, mock_auth):
+        mock_auth.commentThreads.return_value.list.return_value.execute.side_effect = Exception(
+            "Comments disabled"
+        )
+        result = runner.invoke(app, ["comments", "list", "--video", "test_video_123"])
+        assert result.exit_code == 1
+
+
+class TestUnanswered:
+    def test_filters_threads_the_owner_answered(self, mock_auth):
+        items = [
+            _thread("open", "how do I do this?"),
+            _thread("answered", "q", total_replies=1, replies=[_reply(OWNER_ID)]),
+            _thread("others", "q", total_replies=1, replies=[_reply("UC_other")]),
+            _thread("mine", "my own comment", channel=OWNER_ID),
+            _thread("deep", "q", total_replies=7, replies=[_reply("UC_other")] * 5),
+        ]
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": items})
+        # Full reply list for "deep" holds the owner's reply beyond the inline five.
+        _route(
+            mock_auth.comments.return_value.list,
+            lambda kw: {"items": [_reply("UC_other"), _reply(OWNER_ID)]},
+        )
+
+        result = runner.invoke(app, ["comments", "list", "--unanswered", "-o", "json"])
+
+        assert result.exit_code == 0
+        assert [r["id"] for r in json.loads(result.stdout)] == ["open", "others"]
+        thread_kwargs = mock_auth.commentThreads.return_value.list.call_args.kwargs
+        assert thread_kwargs["part"] == "snippet,replies"
+        reply_kwargs = mock_auth.comments.return_value.list.call_args.kwargs
+        assert reply_kwargs["parentId"] == "deep"
+
+    def test_requires_published(self, mock_auth):
+        result = runner.invoke(app, ["comments", "list", "--unanswered", "--status", "held"])
+        assert result.exit_code == 1
+        assert "published" in result.stdout
+
+
+class TestModerationPreview:
+    def test_reject_is_dry_run_by_default(self, mock_auth, profile):
+        result = runner.invoke(app, ["comments", "reject", "UgwComment123"])
+        assert result.exit_code == 0
+        assert "Would reject 1 comment(s)" in result.stdout
+        assert "Test User" in result.stdout
+        assert "Great video" in result.stdout
+        assert "--execute" in result.stdout
+        mock_auth.comments.return_value.setModerationStatus.assert_not_called()
+        assert not config.moderation_log_path().exists()
+
+    def test_publish_is_dry_run_by_default(self, mock_auth, profile):
+        result = runner.invoke(app, ["comments", "publish", "UgwComment123"])
+        assert result.exit_code == 0
+        assert "Would publish" in result.stdout
+        mock_auth.comments.return_value.setModerationStatus.assert_not_called()
+
+    def test_ban_still_needs_execute(self, mock_auth, profile):
+        result = runner.invoke(app, ["comments", "reject", "UgwComment123", "--ban"])
+        assert result.exit_code == 0
+        assert "ban" in result.stdout
+        mock_auth.comments.return_value.setModerationStatus.assert_not_called()
+
+    def test_unresolved_id_blocks_execute(self, mock_auth, profile):
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": []})
+        _route(mock_auth.comments.return_value.list, lambda kw: {"items": []})
+        result = runner.invoke(app, ["comments", "reject", "ghost", "--execute"])
+        assert result.exit_code == 1
+        assert "ghost" in result.stdout
+        assert "Nothing was changed" in result.stdout
+        mock_auth.comments.return_value.setModerationStatus.assert_not_called()
+
+    def test_resolves_from_held_queue(self, mock_auth, profile):
+        held = _thread("held1", "buy followers cheap", "Spammer")
+
+        def threads(kw):
+            if kw.get("moderationStatus") == "heldForReview":
+                return {"items": [held]}
+            return {"items": []}
+
+        _route(mock_auth.commentThreads.return_value.list, threads)
+        _route(mock_auth.comments.return_value.list, lambda kw: {"items": []})
+
+        result = runner.invoke(app, ["comments", "reject", "held1"])
+
+        assert result.exit_code == 0
+        assert "Spammer" in result.stdout
+        assert "buy followers" in result.stdout
+
+    def test_resolves_from_log_for_undo(self, mock_auth, profile):
+        config.append_moderation_log(
+            [{"phase": "intent", "id": "gone1", "author": "Was Rejected", "text": "oops"}]
+        )
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": []})
+        _route(mock_auth.comments.return_value.list, lambda kw: {"items": []})
+
+        result = runner.invoke(app, ["comments", "publish", "gone1", "--execute"])
+
+        assert result.exit_code == 0
+        assert "from log" in result.stdout
+        assert "1 comment(s) published" in result.stdout
+
+
+class TestModerationExecute:
+    def test_publish(self, mock_auth, profile):
+        result = runner.invoke(
+            app, ["comments", "publish", "UgwComment123", "UgwComment456", "--execute"]
+        )
         assert result.exit_code == 0
         assert "2 comment(s) published" in result.stdout
         mock_auth.comments.return_value.setModerationStatus.assert_called_once_with(
@@ -58,8 +275,8 @@ class TestCommentsCommands:
             moderationStatus="published",
         )
 
-    def test_reject_comments_with_ban(self, mock_auth):
-        result = runner.invoke(app, ["comments", "reject", "UgwComment123", "--ban"])
+    def test_reject_with_ban(self, mock_auth, profile):
+        result = runner.invoke(app, ["comments", "reject", "UgwComment123", "--ban", "--execute"])
         assert result.exit_code == 0
         assert "1 comment(s) rejected" in result.stdout
         mock_auth.comments.return_value.setModerationStatus.assert_called_once_with(
@@ -68,34 +285,88 @@ class TestCommentsCommands:
             banAuthor=True,
         )
 
-    def test_list_comments_disabled(self, mock_auth):
-        mock_auth.commentThreads.return_value.list.return_value.execute.side_effect = Exception(
-            "Comments disabled"
-        )
-        result = runner.invoke(app, ["comments", "list", "--video", "test_video_123"])
-        assert result.exit_code == 1
+    def test_log_is_written_before_the_call(self, mock_auth, profile):
+        seen = []
 
-    def test_reply(self, mock_auth):
+        def capture(**kwargs):
+            seen.extend(config.read_moderation_log())
+            return _request({})
+
+        mock_auth.comments.return_value.setModerationStatus.side_effect = capture
+        result = runner.invoke(app, ["comments", "reject", "UgwComment123", "--execute"])
+
+        assert result.exit_code == 0
+        assert len(seen) == 1
+        entry = seen[0]
+        assert entry["phase"] == "intent"
+        assert entry["action"] == "reject"
+        assert entry["id"] == MOCK_COMMENT["id"]
+        assert entry["author"] == "Test User"
+        assert entry["text"] == "Great video! Love it!"
+        assert entry["video_id"] == "test_video_123"
+        assert entry["ts"]
+        phases = [r["phase"] for r in config.read_moderation_log()]
+        assert phases == ["intent", "applied"]
+
+    def test_partial_failure_reports_applied_and_unapplied(self, mock_auth, profile):
+        ids = [f"c{i}" for i in range(120)]
+        _route(
+            mock_auth.commentThreads.return_value.list,
+            lambda kw: {"items": [_thread(i) for i in kw["id"].split(",")]},
+        )
+        calls = []
+
+        def set_status(**kwargs):
+            calls.append(kwargs["id"].split(","))
+            return _request(_http_error() if len(calls) == 2 else {})
+
+        mock_auth.comments.return_value.setModerationStatus.side_effect = set_status
+
+        result = runner.invoke(app, ["comments", "reject", *ids, "--execute"])
+
+        assert result.exit_code == 1
+        assert [len(c) for c in calls] == [50, 50]  # third batch never sent
+        assert "50 comment(s) rejected" in result.stdout
+        assert "70 comment(s) not rejected" in result.stdout
+        assert "HTTP 500 backendError" in result.stdout
+        assert "c50" in result.stdout and "c119" in result.stdout
+        log = config.read_moderation_log()
+        assert sum(r["phase"] == "applied" for r in log) == 50
+        assert sum(r["phase"] == "failed" for r in log) == 50
+
+    def test_duplicate_ids_sent_once(self, mock_auth, profile):
+        runner.invoke(app, ["comments", "publish", "UgwComment123", "UgwComment123", "--execute"])
+        kwargs = mock_auth.comments.return_value.setModerationStatus.call_args.kwargs
+        assert kwargs["id"] == "UgwComment123"
+
+
+class TestReply:
+    def test_dry_run_by_default(self, mock_auth):
+        result = runner.invoke(app, ["comments", "reply", "UgwComment123", "-t", "Thanks!"])
+        assert result.exit_code == 0
+        assert "Would reply" in result.stdout
+        assert "Great video" in result.stdout
+        mock_auth.comments.return_value.insert.assert_not_called()
+
+    def test_execute(self, mock_auth):
         result = runner.invoke(
-            app, ["comments", "reply", "UgwComment123", "--text", "Thanks for watching!"]
+            app,
+            ["comments", "reply", "UgwComment123", "--text", "Thanks for watching!", "--execute"],
         )
         assert result.exit_code == 0
         assert "UgwReply789" in result.stdout
-        insert = mock_auth.comments.return_value.insert
-        body = insert.call_args.kwargs["body"]
+        body = mock_auth.comments.return_value.insert.call_args.kwargs["body"]
         assert body["snippet"]["parentId"] == "UgwComment123"
         assert body["snippet"]["textOriginal"] == "Thanks for watching!"
 
-    def test_reply_requires_text(self, mock_auth):
+    def test_requires_text(self, mock_auth):
         result = runner.invoke(app, ["comments", "reply", "UgwComment123"])
         assert result.exit_code != 0
 
-    def test_reply_invalid_parent(self, mock_auth):
-        resp = MagicMock()
-        resp.status = 400
-        mock_auth.comments.return_value.insert.return_value.execute.side_effect = HttpError(
-            resp, b'{"error": {"message": "invalid"}}'
+    def test_invalid_parent(self, mock_auth):
+        mock_auth.comments.return_value.insert.return_value.execute.side_effect = _http_error(400)
+        result = runner.invoke(
+            app, ["comments", "reply", "not_a_top_level_id", "--text", "hi", "--execute"]
         )
-        result = runner.invoke(app, ["comments", "reply", "not_a_top_level_id", "--text", "hi"])
         assert result.exit_code == 1
         assert "top-level comment id" in result.stdout
