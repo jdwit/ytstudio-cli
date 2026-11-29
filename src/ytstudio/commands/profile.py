@@ -121,7 +121,7 @@ _BRAND_TEMPLATE = """# Brand voice
 _POLICY_TEMPLATE = """# Moderation policy
 
 <!-- Describe how an agent should triage comments on this channel.
-     This file is dropped into the agent's context verbatim. Delete these hints. -->
+     The agent reads this file verbatim into its context. Delete these hints. -->
 
 ## Reject
 

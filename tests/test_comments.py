@@ -229,7 +229,7 @@ class TestModerationPreview:
         result = runner.invoke(app, ["comments", "reject", "ghost", "--execute"])
         assert result.exit_code == 1
         assert "ghost" in result.stdout
-        assert "Nothing was changed" in result.stdout
+        assert "changed nothing" in result.stdout
         mock_auth.comments.return_value.setModerationStatus.assert_not_called()
 
     def test_resolves_from_held_queue(self, mock_auth, profile):
@@ -327,7 +327,7 @@ class TestModerationExecute:
         assert result.exit_code == 1
         assert [len(c) for c in calls] == [50, 50]  # third batch never sent
         assert "50 comment(s) rejected" in result.stdout
-        assert "70 comment(s) not rejected" in result.stdout
+        assert "70 comment(s) are not rejected" in result.stdout
         assert "HTTP 500 backendError" in result.stdout
         assert "c50" in result.stdout and "c119" in result.stdout
         log = config.read_moderation_log()

@@ -180,7 +180,7 @@ def list_comments(
     limit: int = typer.Option(20, "--limit", "-n", help="Number of comments"),
     sort: SortOrder = typer.Option(SortOrder.time, "--sort", "-s", help="Sort order"),
     unanswered: bool = typer.Option(
-        False, "--unanswered", help="Only threads with no reply from the channel owner"
+        False, "--unanswered", help="Show only threads that have no reply from the channel owner"
     ),
     output: str = typer.Option("table", "--output", "-o", help="Output format: table, json"),
 ):
@@ -189,7 +189,7 @@ def list_comments(
         console.print("[red]--sort relevance requires --video (YouTube API limitation)[/red]")
         raise typer.Exit(1)
     if unanswered and status != ModerationStatus.published:
-        console.print("[red]--unanswered only applies to published comments[/red]")
+        console.print("[red]--unanswered works only with published comments[/red]")
         raise typer.Exit(1)
 
     service = get_data_service()
@@ -406,8 +406,8 @@ def _moderate(comment_ids: list[str], action: str, status: str, ban: bool, execu
 
     if unresolved:
         console.print(
-            f"\n[red]{len(unresolved)} id(s) not found by the API or in the moderation log. "
-            "Nothing was changed.[/red]\n" + " ".join(unresolved)
+            f"\n[red]The CLI did not find {len(unresolved)} id(s) in the API or in the "
+            "moderation log. The CLI changed nothing.[/red]\n" + " ".join(unresolved)
         )
         raise typer.Exit(1)
 
@@ -424,7 +424,7 @@ def _moderate(comment_ids: list[str], action: str, status: str, ban: bool, execu
     console.print(f"\n{len(applied)} comment(s) {past}")
     if unapplied:
         console.print(
-            f"[red]Stopped: {err}. {len(unapplied)} comment(s) not {past}:[/red]\n"
+            f"[red]Stopped: {err}. {len(unapplied)} comment(s) are not {past}:[/red]\n"
             + " ".join(unapplied)
         )
     console.print(f"[dim]Log: {config.moderation_log_path()}[/dim]")
@@ -437,7 +437,7 @@ def publish(
     comment_ids: list[str] = typer.Argument(help="Comment IDs to publish"),
     execute: bool = typer.Option(False, "--execute", help="Apply changes (default is dry-run)"),
 ):
-    """Publish held comments (approve for public display). Dry-run by default."""
+    """Publish held comments (approve for public view). The default is a dry run."""
     _moderate(comment_ids, "publish", "published", ban=False, execute=execute)
 
 
@@ -447,7 +447,7 @@ def reject(
     ban: bool = typer.Option(False, "--ban", help="Also ban the comment author"),
     execute: bool = typer.Option(False, "--execute", help="Apply changes (default is dry-run)"),
 ):
-    """Reject comments (hide from public display). Dry-run by default."""
+    """Reject comments (hide from public view). The default is a dry run."""
     _moderate(comment_ids, "reject", "rejected", ban=ban, execute=execute)
 
 
@@ -459,7 +459,7 @@ def reply(
     text: str = typer.Option(..., "--text", "-t", help="Reply text"),
     execute: bool = typer.Option(False, "--execute", help="Post the reply (default is dry-run)"),
 ):
-    """Reply to a top-level comment. Dry-run by default.
+    """Reply to a top-level comment. The default is a dry run.
 
     Replies are flat on YouTube: COMMENT_ID must be a top-level comment id
     (the id shown by 'comments list'), not the id of another reply.
@@ -472,7 +472,9 @@ def reply(
             parent = _parse_thread(items[0])
             console.print(f"\n[bold]Comment[/bold] {parent.id} by {parent.author}:\n{parent.text}")
         else:
-            console.print(f"\n[yellow]Comment {comment_id} not found by id.[/yellow]")
+            console.print(
+                f"\n[yellow]The API did not return comment {comment_id} for this id.[/yellow]"
+            )
         console.print(f"\n[bold]Would reply:[/bold]\n{text}")
         console.print("\n[dim]Dry run. Run with --execute to post (50 quota units).[/dim]")
         return

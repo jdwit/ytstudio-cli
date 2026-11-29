@@ -63,7 +63,7 @@ ytstudio profile policy set --file policy.md     # import a policy file
 
 The commands work the same as the `brand` commands. The file lives at
 `profiles/<name>/moderation.md` (`0600`). `moderation.md` controls what happens
-to a comment; `brand.md` controls how a reply sounds. Keep them separate.
+to a comment. `brand.md` controls how a reply sounds. Keep them separate.
 
 ## Storage
 
@@ -78,8 +78,8 @@ to a comment; `brand.md` controls how a reply sounds. Keep them separate.
     └── work/
         ├── credentials.json
         ├── meta.json
-        ├── brand.md            # optional; per-channel brand voice (0600)
-        ├── moderation.md       # optional; comment moderation policy (0600)
+        ├── brand.md            # optional, per-channel brand voice (0600)
+        ├── moderation.md       # optional, comment moderation policy (0600)
         └── moderation-log.jsonl  # written by comments reject/publish --execute (0600)
 ```
 

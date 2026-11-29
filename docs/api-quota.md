@@ -57,8 +57,8 @@ units). One call per id is 200 calls (10 000 units), which is the full daily
 budget. Always pass all ids to one command.
 
 `comments list --unanswered` reads the `replies` part with the thread. That part
-holds only a few replies, so a thread with more replies costs one more
-`comments.list` call (1 unit per page) to check for a reply from the owner.
+holds only a few replies. For a thread with more replies, the CLI makes one
+more `comments.list` call (1 unit per page) to check for a reply from the owner.
 
 ## Increasing the quota
 

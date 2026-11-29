@@ -20,8 +20,8 @@ ytstudio comments list --status held -n 500 -o json
 
 `--status` accepts `published`, `held`, or `spam` (mapped internally to
 YouTube's `published`, `heldForReview`, and `likelySpam` values). It works
-with and without `--video`. `--sort` accepts `time` or `relevance`; the
-YouTube API only honours `relevance` for a single video, so
+with and without `--video`. `--sort` accepts `time` or `relevance`. The
+YouTube API honours `relevance` only for a single video, so
 `--sort relevance` requires `--video <id>`. Omit `--video` to list across
 the channel (time-sorted only).
 
@@ -34,8 +34,8 @@ pages of 100 as it needs (1 quota unit per page).
 ytstudio comments list --unanswered -n 50 -o json
 ```
 
-`--unanswered` returns only threads where the channel owner has not replied.
-Threads that the owner started are left out. It works only with published
+`--unanswered` returns only threads that have no reply from the channel
+owner. It skips threads that the owner started. It works only with published
 comments.
 
 ### Signals in JSON output
@@ -50,11 +50,11 @@ evidence for the reader, not a decision:
 | `has_link` | The text contains a link (`https://`, `www.`, or `host/path` such as `t.me/x`). |
 | `link_hosts` | The hosts of those links. |
 | `off_channel_link` | At least one link goes to a host that is not YouTube. |
-| `duplicate_of` | Id of an earlier comment with the same text (case, punctuation and spacing ignored) on another video or from the same author. Texts shorter than 15 characters are not compared. |
+| `duplicate_of` | Id of an earlier comment with the same text on another video or from the same author. The CLI ignores case, punctuation and spacing. It does not compare texts shorter than 15 characters. |
 | `impersonation_suspect` | The display name is close to the channel title or handle, and the author is not the channel owner. |
 
-Duplicates are found only in the comments of one command run, so raise `-n`
-to compare across more of the backlog.
+The CLI looks for duplicates only in the comments of one command run. Raise
+`-n` to compare more of the backlog.
 
 ## Approve and reject
 
@@ -67,14 +67,20 @@ ytstudio comments reject <comment-id> [<comment-id> ...] --execute   # apply
 ytstudio comments reject <comment-id> --ban --execute                # also ban the author
 ```
 
-Both commands are **dry-run by default**. The preview shows the author, the
-text, the video and the signals of each comment, and changes nothing. Add
+Both commands do a **dry run by default**. The preview shows the author, the
+text, the video and the signals of each comment. It changes nothing. Add
 `--execute` to apply. `--ban` also needs `--execute`.
 
-The preview reads the comments from the API, not from your input. It looks up
-each id by thread id, then by comment id, then in the held and spam queues,
-and last in the local moderation log. If an id is not found, the command lists
-it, changes nothing and exits with code 1.
+The preview reads the comments from the API, not from your input. It searches
+for each id in this order:
+
+1. By thread id.
+2. By comment id.
+3. In the held and spam queues.
+4. In the local moderation log.
+
+If the CLI cannot find an id, the command lists it, changes nothing and exits
+with code 1.
 
 ### Moderation log
 
@@ -86,14 +92,15 @@ id, a timestamp and the action. After the call the CLI appends an `applied` or
 This log is the only record of a rejected comment. The API cannot list
 rejected comments, and a reject also hides all replies of the comment. To undo
 a reject, run `comments publish <ids>` with the ids from the log. The preview
-then shows the text from the log. It is not documented if YouTube accepts a
-publish on a rejected comment.
+then shows the text from the log. The YouTube documentation does not say if
+YouTube accepts a publish on a rejected comment.
 
 ### Batches and partial failure
 
-The CLI sends up to 50 ids per API call. If a call fails, the CLI stops,
-prints the ids that were applied and the ids that were not, and exits with
-code 1. Run the command again with the ids that were not applied.
+The CLI sends up to 50 ids per API call. If a call fails, the CLI stops. It
+prints the ids that it applied and the ids that it did not apply. Then it
+exits with code 1. Run the command again with the ids that the CLI did not
+apply.
 
 ## Reply
 
@@ -102,16 +109,16 @@ ytstudio comments reply <comment-id> --text "Thanks for watching!"            # 
 ytstudio comments reply <comment-id> --text "Thanks for watching!" --execute  # post
 ```
 
-`reply` is dry-run by default: it shows the comment and the reply text. With
-`--execute` it posts the reply and prints the new reply id. Replies are flat
+`reply` does a dry run by default. The preview shows the comment and the
+reply text. With `--execute`, it posts the reply and prints the new reply id. Replies are flat
 on YouTube: `<comment-id>` must be a **top-level** comment id (the `id` shown
 by `comments list`), not the id of another reply. Passing a reply id (or an
 otherwise invalid id) returns a clear error.
 
 ## Triage with an agent
 
-The agent does the judgement; the CLI supplies the context and a safe write
-path. Store the channel's rules once with `ytstudio profile policy edit` (see
+The agent makes the decisions. The CLI supplies the context, a preview and a
+log for each write. Store the channel's rules once with `ytstudio profile policy edit` (see
 [Profiles](profiles.md#moderation-policy)). The loop and the label set are in
 the bundled agent skill (`skills/ytstudio/SKILL.md`).
 
