@@ -306,15 +306,13 @@ def save_policy(name: str, text: str) -> None:
 
 def append_moderation_log(records: list[dict], name: str | None = None) -> None:
     """Append JSONL records and fsync, so they survive a crash during the API call."""
-    target = _ensure_profile_dir(name or get_active_profile())
-    path = target / moderation_log_path(name).name
+    _ensure_profile_dir(name or get_active_profile())
     data = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.write(fd, data.encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    fd = os.open(moderation_log_path(name), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def read_moderation_log(name: str | None = None) -> list[dict]:

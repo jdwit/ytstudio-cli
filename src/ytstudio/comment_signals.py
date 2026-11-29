@@ -38,7 +38,7 @@ def normalize(text: str) -> str:
 
 
 def _name_key(name: str) -> str:
-    # authorDisplayName now carries the @handle; strip it so "@chan" matches "Chan".
+    # authorDisplayName now carries the @handle. Strip it so "@chan" matches "Chan".
     return _NON_WORD.sub("", normalize(name.removeprefix("@")))
 
 
@@ -59,10 +59,10 @@ def impersonation_suspect(
 
 
 def duplicate_map(comments: list) -> dict[str, str]:
-    """Map comment id -> id of the earliest copy of the same text.
+    """Map comment id -> id of the earliest earlier copy of the same text.
 
-    A copy counts when it is on another video or from the same author. Different
-    authors with the same text on one video are left alone.
+    An earlier copy counts when it is on another video or from the same author.
+    Different authors with the same text on one video do not count.
     """
     groups: dict[str, list] = {}
     for c in comments:
@@ -72,12 +72,11 @@ def duplicate_map(comments: list) -> dict[str, str]:
 
     result = {}
     for group in groups.values():
-        if len(group) < 2:
-            continue
         group.sort(key=lambda c: c.published_at)
-        first = group[0]
-        for c in group[1:]:
-            same_author = c.author_channel_id and c.author_channel_id == first.author_channel_id
-            if c.video_id != first.video_id or same_author:
-                result[c.id] = first.id
+        for j, c in enumerate(group):
+            for prev in group[:j]:
+                same_author = c.author_channel_id and c.author_channel_id == prev.author_channel_id
+                if c.video_id != prev.video_id or same_author:
+                    result[c.id] = prev.id
+                    break
     return result

@@ -21,7 +21,7 @@ ytstudio comments list --status held -n 500 -o json
 `--status` accepts `published`, `held`, or `spam` (mapped internally to
 YouTube's `published`, `heldForReview`, and `likelySpam` values). It works
 with and without `--video`. `--sort` accepts `time` or `relevance`. The
-YouTube API honours `relevance` only for a single video, so
+YouTube API uses `relevance` only for a single video, so
 `--sort relevance` requires `--video <id>`. Omit `--video` to list across
 the channel (time-sorted only).
 
@@ -49,7 +49,7 @@ evidence for the reader, not a decision:
 | `reply_count` | Number of replies in the thread. |
 | `has_link` | The text contains a link (`https://`, `www.`, or `host/path` such as `t.me/x`). |
 | `link_hosts` | The hosts of those links. |
-| `off_channel_link` | At least one link goes to a host that is not YouTube. |
+| `off_youtube_link` | At least one link goes to a host that is not YouTube. |
 | `duplicate_of` | Id of an earlier comment with the same text on another video or from the same author. The CLI ignores case, punctuation and spacing. It does not compare texts shorter than 15 characters. |
 | `impersonation_suspect` | The display name is close to the channel title or handle, and the author is not the channel owner. |
 
@@ -97,10 +97,17 @@ YouTube accepts a publish on a rejected comment.
 
 ### Batches and partial failure
 
-The CLI sends up to 50 ids per API call. If a call fails, the CLI stops. It
-prints the ids that it applied and the ids that it did not apply. Then it
-exits with code 1. Run the command again with the ids that the CLI did not
-apply.
+The CLI sends up to 50 ids per API call. If a call fails, the CLI stops and
+exits with code 1. It prints the ids in three groups:
+
+- Applied: the API accepted the call.
+- Status unknown: the call failed with a 5xx error, a timeout or a network
+  error. The change can be applied or not. Check these comments in YouTube
+  Studio before you run the command again.
+- Not applied: the CLI did not send these ids, or the API refused the call
+  with a 4xx error. Run the command again with these ids.
+
+The log marks each id as `applied`, `unknown` or `failed`.
 
 ## Reply
 
@@ -126,4 +133,7 @@ the bundled agent skill (`skills/ytstudio/SKILL.md`).
 
     `comments.setModerationStatus` and `comments.insert` (reply) each cost
     about 50 quota units per call. A preview costs about 1 unit per 50 ids.
+    If an id lookup does not find a comment, the preview also reads the
+    held and spam queues. That fallback costs 1 unit per page of 100
+    comments.
     For larger moderation runs, see [API quota](api-quota.md).

@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 
+import httplib2
 import typer
 from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
@@ -17,7 +18,7 @@ app = typer.Typer(help="Comment commands")
 
 # comments.setModerationStatus accepts up to 50 ids per call (50 quota units each call).
 MODERATION_BATCH_SIZE = 50
-# commentThreads.list / comments.list with id= accept a comma-separated list; keep it bounded.
+# commentThreads.list / comments.list with id= accept a comma-separated list. Keep it bounded.
 LOOKUP_BATCH_SIZE = 50
 
 
@@ -47,7 +48,7 @@ class Comment:
     author_channel_id: str = ""
     reply_count: int = 0
     has_link: bool = False
-    off_channel_link: bool = False
+    off_youtube_link: bool = False
     link_hosts: list[str] = field(default_factory=list)
     duplicate_of: str | None = None
     impersonation_suspect: bool = False
@@ -74,7 +75,7 @@ def _parse_comment(comment_id: str, snippet: dict, reply_count: int = 0) -> Comm
     return Comment(
         id=comment_id,
         author=snippet.get("authorDisplayName", ""),
-        # textOriginal is only guaranteed for some callers; textDisplay is the fallback.
+        # The API does not always return textOriginal. textDisplay is the fallback.
         text=snippet.get("textOriginal", snippet.get("textDisplay", "")),
         likes=snippet.get("likeCount", 0),
         published_at=snippet.get("publishedAt", ""),
@@ -96,7 +97,7 @@ def add_signals(comments: list[Comment], owner: Owner | None) -> None:
     for c in comments:
         c.link_hosts = comment_signals.link_hosts(c.text)
         c.has_link = bool(c.link_hosts)
-        c.off_channel_link = any(not comment_signals.is_youtube_host(h) for h in c.link_hosts)
+        c.off_youtube_link = any(not comment_signals.is_youtube_host(h) for h in c.link_hosts)
         c.duplicate_of = duplicates.get(c.id)
         if owner:
             c.impersonation_suspect = comment_signals.impersonation_suspect(
@@ -122,7 +123,7 @@ def _owner_replied(service, item: dict, owner_id: str) -> bool:
         return True
     if item["snippet"].get("totalReplyCount", 0) <= len(replies):
         return False
-    # The replies part holds only a few replies; page through the rest.
+    # The replies part holds only a few replies. Page through the rest.
     params = {"part": "snippet", "parentId": item["id"], "maxResults": 100}
     for reply in _iter_pages(service.comments().list, params):
         if reply["snippet"].get("authorChannelId", {}).get("value") == owner_id:
@@ -142,6 +143,7 @@ def fetch_comments(
     """List comment threads, following nextPageToken until `limit` comments are collected."""
     params = {
         "part": "snippet,replies" if unanswered else "snippet",
+        "textFormat": "plainText",
         "maxResults": 100 if unanswered else min(limit, 100),
         "order": order.value,
     }
@@ -252,7 +254,7 @@ def _log_lookup(ids: set[str]) -> dict[str, Comment]:
     return found
 
 
-def resolve_comments(service, ids: list[str]) -> tuple[dict[str, Comment], set[str]]:
+def resolve_comments(service, ids: list[str], owner: Owner) -> tuple[dict[str, Comment], set[str]]:
     """Look up comment ids so the preview and the log show API truth, not caller input.
 
     Order: threads by id, comments by id (replies), the held and spam queues, then the
@@ -264,21 +266,28 @@ def resolve_comments(service, ids: list[str]) -> tuple[dict[str, Comment], set[s
         return [i for i in ids if i not in found]
 
     for chunk in _chunks(missing(), LOOKUP_BATCH_SIZE):
-        resp = api(service.commentThreads().list(part="snippet", id=",".join(chunk)))
+        resp = api(
+            service.commentThreads().list(
+                part="snippet", id=",".join(chunk), textFormat="plainText"
+            )
+        )
         for item in resp.get("items", []):
             found[item["id"]] = _parse_thread(item)
 
     for chunk in _chunks(missing(), LOOKUP_BATCH_SIZE):
-        resp = api(service.comments().list(part="snippet", id=",".join(chunk)))
+        resp = api(
+            service.comments().list(part="snippet", id=",".join(chunk), textFormat="plainText")
+        )
         for item in resp.get("items", []):
             found[item["id"]] = _parse_comment(item["id"], item["snippet"])
 
     if missing():
-        # Not documented whether id lookups return held comments; the queues do.
-        owner_id = get_owner(service).id
+        # The docs do not say if id lookups return held comments. The queues do.
+        owner_id = owner.id
         for status in (ModerationStatus.held, ModerationStatus.spam):
             params = {
                 "part": "snippet",
+                "textFormat": "plainText",
                 "allThreadsRelatedToChannelId": owner_id,
                 "moderationStatus": status.to_api_value(),
                 "maxResults": 100,
@@ -303,7 +312,7 @@ def resolve_comments(service, ids: list[str]) -> tuple[dict[str, Comment], set[s
 
 def _flags(c: Comment, from_log: bool) -> str:
     flags = []
-    if c.off_channel_link:
+    if c.off_youtube_link:
         flags.append("link:" + ",".join(c.link_hosts))
     elif c.has_link:
         flags.append("link:youtube")
@@ -338,19 +347,34 @@ def _now() -> str:
 def _api_error_text(error: Exception) -> str:
     if isinstance(error, RefreshError):
         return "session expired or revoked"
+    if not isinstance(error, HttpError):
+        return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
     details = error.error_details[0] if getattr(error, "error_details", None) else {}
     reason = details.get("reason") if isinstance(details, dict) else None
     return f"HTTP {error.resp.status}" + (f" {reason}" if reason else "")
 
 
+@dataclass
+class ModerationResult:
+    applied: list[str] = field(default_factory=list)
+    # Sent, but the call failed with a 5xx or a network error: the change may have landed.
+    unknown: list[str] = field(default_factory=list)
+    # Never sent, or refused by the API (4xx, auth).
+    unapplied: list[str] = field(default_factory=list)
+    error: str | None = None
+
+
+def _outcome_unknown(error: Exception) -> bool:
+    if isinstance(error, HttpError):
+        return error.resp.status >= 500
+    return not isinstance(error, RefreshError)
+
+
 def _set_moderation_status(
     service, comments: list[Comment], action: str, status: str, ban_author: bool
-) -> tuple[list[str], list[str], str | None]:
-    """Apply in batches. Log each batch before its call; stop at the first failed batch.
-
-    Returns (applied ids, unapplied ids, error text).
-    """
-    applied: list[str] = []
+) -> ModerationResult:
+    """Apply in batches. Log each batch before its call. Stop at the first failed batch."""
+    result = ModerationResult()
     batches = list(_chunks(comments, MODERATION_BATCH_SIZE))
     for n, batch in enumerate(batches):
         ids = [c.id for c in batch]
@@ -376,30 +400,33 @@ def _set_moderation_status(
             params["banAuthor"] = True
         try:
             service.comments().setModerationStatus(**params).execute()
-        except (HttpError, RefreshError) as e:
-            err = _api_error_text(e)
+        except (HttpError, RefreshError, OSError, httplib2.HttpLib2Error) as e:
+            result.error = _api_error_text(e)
+            phase = "unknown" if _outcome_unknown(e) else "failed"
             config.append_moderation_log(
                 [
-                    {"ts": _now(), "phase": "failed", "action": action, "id": i, "error": err}
+                    {"ts": _now(), "phase": phase, "action": action, "id": i, "error": result.error}
                     for i in ids
                 ]
             )
-            unapplied = [c.id for b in batches[n:] for c in b]
-            return applied, unapplied, err
+            (result.unknown if phase == "unknown" else result.unapplied).extend(ids)
+            result.unapplied.extend(c.id for b in batches[n + 1 :] for c in b)
+            return result
         config.append_moderation_log(
             [{"ts": _now(), "phase": "applied", "action": action, "id": i} for i in ids]
         )
-        applied.extend(ids)
-    return applied, [], None
+        result.applied.extend(ids)
+    return result
 
 
 def _moderate(comment_ids: list[str], action: str, status: str, ban: bool, execute: bool) -> None:
     ids = list(dict.fromkeys(comment_ids))
     service = get_data_service()
-    found, from_log = resolve_comments(service, ids)
+    owner = get_owner(service)
+    found, from_log = resolve_comments(service, ids, owner)
     comments = [found[i] for i in ids if i in found]
     unresolved = [i for i in ids if i not in found]
-    add_signals(comments, None)
+    add_signals(comments, owner)
 
     label = f"{'Would ' if not execute else ''}{action}" + (" and ban the author of" if ban else "")
     _print_preview(comments, from_log, label[0].upper() + label[1:])
@@ -419,16 +446,23 @@ def _moderate(comment_ids: list[str], action: str, status: str, ban: bool, execu
         )
         return
 
-    applied, unapplied, err = _set_moderation_status(service, comments, action, status, ban)
+    result = _set_moderation_status(service, comments, action, status, ban)
     past = {"reject": "rejected", "publish": "published"}[action]
-    console.print(f"\n{len(applied)} comment(s) {past}")
-    if unapplied:
+    console.print(f"\n{len(result.applied)} comment(s) {past}")
+    if result.error:
+        console.print(f"[red]Stopped: {result.error}.[/red]")
+    if result.unknown:
         console.print(
-            f"[red]Stopped: {err}. {len(unapplied)} comment(s) are not {past}:[/red]\n"
-            + " ".join(unapplied)
+            f"[yellow]{len(result.unknown)} comment(s) have status unknown, check:[/yellow]\n"
+            + " ".join(result.unknown)
+        )
+    if result.unapplied:
+        console.print(
+            f"[red]{len(result.unapplied)} comment(s) are not {past}:[/red]\n"
+            + " ".join(result.unapplied)
         )
     console.print(f"[dim]Log: {config.moderation_log_path()}[/dim]")
-    if unapplied:
+    if result.error:
         raise typer.Exit(1)
 
 
@@ -466,7 +500,9 @@ def reply(
     """
     service = get_data_service()
     if not execute:
-        resp = api(service.commentThreads().list(part="snippet", id=comment_id))
+        resp = api(
+            service.commentThreads().list(part="snippet", id=comment_id, textFormat="plainText")
+        )
         items = resp.get("items", [])
         if items:
             parent = _parse_thread(items[0])

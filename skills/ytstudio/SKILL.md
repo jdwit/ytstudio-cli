@@ -326,7 +326,7 @@ requires `-v/--video` because of a YouTube API limitation. `-n` follows pages, s
 - `reply_count`
 - `has_link`
 - `link_hosts`
-- `off_channel_link`: a link to a host that is not YouTube.
+- `off_youtube_link`: a link to a host that is not YouTube.
 - `duplicate_of`: the id of an earlier copy of the same text, on another video
   or from the same author.
 - `impersonation_suspect`: the name is close to the channel title or handle,
@@ -336,7 +336,9 @@ requires `-v/--video` because of a YouTube API limitation. `-n` follows pages, s
 video and signals from the API. If the CLI cannot find an id, the command stops
 and changes nothing. `--execute` writes each comment to
 `profiles/<name>/moderation-log.jsonl` before the API call. If a batch fails, the
-command prints the applied ids and the unapplied ids. Then it exits with code 1.
+command stops and exits with code 1. It prints three groups: applied, status
+unknown (5xx, timeout or network error), and not applied. Tell the user to check
+the "status unknown" ids in YouTube Studio. Do not send them again without a check.
 `--ban` on `reject` also bans the author. Never pass `--ban` unless the user
 explicitly asks to ban.
 
