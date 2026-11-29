@@ -428,7 +428,7 @@ $ ytstudio comments [OPTIONS] COMMAND [ARGS]...
 
 * `list`: List comments across channel or for a...
 * `publish`: Publish held comments (approve for public...
-* `reject`: Reject comments (hide from public display)
+* `reject`: Reject comments (hide from public view).
 * `reply`: Reply to a top-level comment.
 
 ### `ytstudio comments list`
@@ -447,12 +447,13 @@ $ ytstudio comments list [OPTIONS]
 * `--status <published|held|spam>`: Moderation status: published, held, spam  [default: published]
 * `-n, --limit <int>`: Number of comments  [default: 20]
 * `-s, --sort <relevance|time>`: Sort order  [default: time]
+* `--unanswered`: Show only threads that have no reply from the channel owner
 * `-o, --output <str>`: Output format: table, json  [default: table]
 * `--help`: Show this message and exit.
 
 ### `ytstudio comments publish`
 
-Publish held comments (approve for public display)
+Publish held comments (approve for public view). The default is a dry run.
 
 **Usage**:
 
@@ -466,11 +467,12 @@ $ ytstudio comments publish [OPTIONS] {comment_ids}...
 
 **Options**:
 
+* `--execute`: Apply changes (default is dry-run)
 * `--help`: Show this message and exit.
 
 ### `ytstudio comments reject`
 
-Reject comments (hide from public display)
+Reject comments (hide from public view). The default is a dry run.
 
 **Usage**:
 
@@ -485,11 +487,12 @@ $ ytstudio comments reject [OPTIONS] {comment_ids}...
 **Options**:
 
 * `--ban`: Also ban the comment author
+* `--execute`: Apply changes (default is dry-run)
 * `--help`: Show this message and exit.
 
 ### `ytstudio comments reply`
 
-Reply to a top-level comment.
+Reply to a top-level comment. The default is a dry run.
 
 Replies are flat on YouTube: COMMENT_ID must be a top-level comment id
 (the id shown by 'comments list'), not the id of another reply.
@@ -507,6 +510,7 @@ $ ytstudio comments reply [OPTIONS] {comment_id}
 **Options**:
 
 * `-t, --text <str>`: Reply text  [required]
+* `--execute`: Post the reply (default is dry-run)
 * `--help`: Show this message and exit.
 
 ## `ytstudio livestreams`
@@ -904,6 +908,7 @@ $ ytstudio profile [OPTIONS] COMMAND [ARGS]...
 * `status`: Show authentication status for a profile
 * `remove`: Remove a profile and its stored credentials
 * `brand`: Manage per-channel brand voice (brand.md)
+* `policy`: Manage per-channel moderation policy...
 
 ### `ytstudio profile add`
 
@@ -1052,6 +1057,72 @@ Open the brand voice in $EDITOR
 
 ```console
 $ ytstudio profile brand edit [OPTIONS]
+```
+
+**Options**:
+
+* `-p, --profile <str>`: Profile (default: active)
+* `--help`: Show this message and exit.
+
+### `ytstudio profile policy`
+
+Manage per-channel moderation policy (moderation.md)
+
+**Usage**:
+
+```console
+$ ytstudio profile policy [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `show`: Print the moderation policy for a profile
+* `set`: Set moderation policy non-interactively...
+* `edit`: Open the moderation policy in $EDITOR
+
+#### `ytstudio profile policy show`
+
+Print the moderation policy for a profile
+
+**Usage**:
+
+```console
+$ ytstudio profile policy show [OPTIONS]
+```
+
+**Options**:
+
+* `-p, --profile <str>`: Profile (default: active)
+* `--help`: Show this message and exit.
+
+#### `ytstudio profile policy set`
+
+Set moderation policy non-interactively from a file
+
+**Usage**:
+
+```console
+$ ytstudio profile policy set [OPTIONS]
+```
+
+**Options**:
+
+* `-f, --file <str>`: Path to a markdown file to import  [required]
+* `-p, --profile <str>`: Profile (default: active)
+* `--help`: Show this message and exit.
+
+#### `ytstudio profile policy edit`
+
+Open the moderation policy in $EDITOR
+
+**Usage**:
+
+```console
+$ ytstudio profile policy edit [OPTIONS]
 ```
 
 **Options**:

@@ -48,6 +48,23 @@ The file lives at `profiles/<name>/brand.md` and is written owner-only
 (`0600`), the same as credentials, because a brand voice can encode private
 channel strategy.
 
+## Moderation policy
+
+Each profile can also carry a **moderation policy**: a markdown file that says
+how an agent must triage comments on the channel. Write down what to reject,
+what to leave held, what never to touch, and which topics always go to you.
+The agent reads it before [comment triage](comments.md#triage-with-an-agent).
+
+```bash
+ytstudio profile policy show                     # print the active profile's policy
+ytstudio profile policy edit                     # create/open moderation.md in $EDITOR
+ytstudio profile policy set --file policy.md     # import a policy file
+```
+
+The commands work the same as the `brand` commands. The file lives at
+`profiles/<name>/moderation.md` (`0600`). `moderation.md` controls what happens
+to a comment. `brand.md` controls how a reply sounds. Keep them separate.
+
 ## Storage
 
 ```
@@ -61,7 +78,9 @@ channel strategy.
     └── work/
         ├── credentials.json
         ├── meta.json
-        └── brand.md            # optional; per-channel brand voice (0600)
+        ├── brand.md            # optional, per-channel brand voice (0600)
+        ├── moderation.md       # optional, comment moderation policy (0600)
+        └── moderation-log.jsonl  # written by comments reject/publish --execute (0600)
 ```
 
 Profile directories are `0700`; credential files are `0600`. State writes go

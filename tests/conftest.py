@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ytstudio import config
 from ytstudio.commands import playlists as _playlists_module
 
 MOCK_CHANNEL = {
@@ -101,6 +102,7 @@ MOCK_COMMENT = {
         "topLevelComment": {
             "snippet": {
                 "authorDisplayName": "Test User",
+                "authorChannelId": {"value": "UC_test_user"},
                 "textOriginal": "Great video! Love it!",
                 "textDisplay": "Great video! Love it!",
                 "likeCount": 5,
@@ -117,6 +119,7 @@ MOCK_NEGATIVE_COMMENT = {
         "topLevelComment": {
             "snippet": {
                 "authorDisplayName": "Angry User",
+                "authorChannelId": {"value": "UC_angry_user"},
                 "textOriginal": "This is terrible and boring",
                 "textDisplay": "This is terrible and boring",
                 "likeCount": 0,
@@ -271,3 +274,20 @@ def mock_credentials():
     }
     with patch("ytstudio.config.load_credentials", return_value=mock_creds):
         yield mock_creds
+
+
+@pytest.fixture
+def temp_config(tmp_path, monkeypatch):
+    config_dir = tmp_path / ".config" / "ytstudio-cli"
+    config_dir.mkdir(parents=True)
+
+    monkeypatch.delenv(config.PROFILE_ENV_VAR, raising=False)
+
+    with (
+        patch.object(config, "CONFIG_DIR", config_dir),
+        patch.object(config, "CLIENT_SECRETS_FILE", config_dir / "client_secrets.json"),
+        patch.object(config, "PROFILES_DIR", config_dir / "profiles"),
+        patch.object(config, "STATE_FILE", config_dir / "state.json"),
+        patch.object(config, "LEGACY_CREDENTIALS_FILE", config_dir / "credentials.json"),
+    ):
+        yield config_dir

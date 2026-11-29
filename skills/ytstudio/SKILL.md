@@ -32,15 +32,18 @@ mistakes:
    also support `-o csv`. The auth/setup commands (`init`, `login`, `status`)
    have no JSON mode.
 2. **Most mutations are dry-run by default.** Commands with `--execute`
-   (`videos update/search-replace/upload`, `livestreams schedule/update`, and
-   playlist writes) preview what they *would* do and change nothing until you
-   re-run the exact command with `--execute`. Always preview first, show the
+   (`videos update/search-replace/upload`, `livestreams schedule/update`,
+   `comments publish/reject/reply`, and playlist writes) preview what they
+   *would* do. They change nothing until you re-run the exact command with
+   `--execute`. Always preview first, show the
    user the preview when consequential, then re-run with `--execute`.
 
-Some writes execute immediately because they have no `--execute`: comment
-moderation/replies (`comments publish`, `comments reject`, `comments reply`) and
-livestream transitions (`livestreams start`, `livestreams stop`). Treat these as
-high-risk: confirm intent before running them.
+Livestream transitions (`livestreams start`, `livestreams stop`) have no
+`--execute`, so they execute immediately. Treat them as high-risk. Confirm the
+intent of the user before you run them.
+
+Up to 0.4.x, `comments publish`, `comments reject` and `comments reply`
+executed immediately. Now they show a preview by default and need `--execute`.
 
 Treat write operations as costly and irreversible-ish: they consume API quota
 (see [Quota](#quota-awareness)) and act on a real, public channel.
@@ -302,19 +305,106 @@ ytstudio comments list -o json                        # recent comments across t
 ytstudio comments list --status held -o json          # the moderation queue
 ytstudio comments list --status spam -o json          # likely spam comments
 ytstudio comments list --sort time -o json            # channel-wide newest first
+ytstudio comments list -v <video-id> --status held -o json   # held queue of one video
 ytstudio comments list -v <video-id> --sort relevance -n 50 -o json
-ytstudio comments publish <comment-id> [<comment-id> ...]   # approve held; executes immediately
-ytstudio comments reject <comment-id> --ban                 # reject (+ optional ban); executes immediately
-ytstudio comments reply <comment-id> -t "Thanks!"           # executes immediately
+ytstudio comments list --unanswered -n 50 -o json     # no reply from the owner yet
+ytstudio comments publish <comment-id> [<comment-id> ...]             # preview
+ytstudio comments publish <comment-id> [<comment-id> ...] --execute   # approve held
+ytstudio comments reject <comment-id> [<comment-id> ...] --execute    # reject
+ytstudio comments reply <comment-id> -t "Thanks!"                     # preview
+ytstudio comments reply <comment-id> -t "Thanks!" --execute           # post
 ```
 
-`comments list` without `-v/--video` is channel-wide. Use `--status spam` for
-spam review. Channel-wide listing supports `--sort time`; `--sort relevance`
-requires `-v/--video` because of a YouTube API limitation. `publish`/`reject`
-take one or more comment ids and execute immediately (no `--execute` dry-run).
-`reply` also posts immediately. Confirm the exact comment ids/text first.
-`--ban` on `reject` also bans the author - only use it when the user explicitly
-asks to ban.
+`comments list` without `-v/--video` is channel-wide. `--status` works with and
+without `-v`. Channel-wide listing supports `--sort time`. `--sort relevance`
+requires `-v/--video` because of a YouTube API limitation. `-n` follows pages, so
+`-n 500` returns up to 500 comments.
+
+`-o json` adds these signals for each comment. They are evidence, not decisions.
+
+- `author_channel_id`
+- `reply_count`
+- `has_link`
+- `link_hosts`
+- `off_youtube_link`: a link to a host that is not YouTube.
+- `duplicate_of`: the id of an earlier copy of the same text, on another video
+  or from the same author.
+- `impersonation_suspect`: the name is close to the channel title or handle,
+  and the comment comes from another channel.
+
+`publish`/`reject` take one or more ids. The preview shows the author, text,
+video and signals from the API. If the CLI cannot find an id, the command stops
+and changes nothing. `--execute` writes each comment to
+`profiles/<name>/moderation-log.jsonl` before the API call. If a batch fails, the
+command stops and exits with code 1. It prints three groups: applied, status
+unknown (5xx, timeout or network error), and not applied. Tell the user to check
+the "status unknown" ids in YouTube Studio. Do not send them again without a check.
+`--ban` on `reject` also bans the author. Never pass `--ban` unless the user
+explicitly asks to ban.
+
+#### Comment triage - policy-grounded, preview first
+
+You make the decisions. The CLI gives you the policy, the comments, the
+signals, and a preview and a log for each write. Do these steps:
+
+1. Run `ytstudio profile policy show` to get the moderation rules of the
+   channel. If there is no policy, tell the user. Ask the user to write one
+   with `ytstudio profile policy edit`. Do not moderate without a policy.
+2. Run `ytstudio comments list --status held -n 500 -o json`. For one video,
+   add `-v <id>`. For the likely-spam queue, use `--status spam`.
+3. Give each comment one label from the table below. Use the policy to select
+   the label.
+4. Run `ytstudio comments reject <ids>` without `--execute`. **Show the preview
+   to the user.** Group the comments by label and give the reason for each
+   comment.
+5. After the user confirms, run the same command with `--execute`. Use the same
+   steps for `comments publish <ids>`.
+6. Tell the user which comments you left held, and why. Include questions,
+   leads, and all comments that you were not sure about.
+
+| Label | Meaning | Default action |
+|---|---|---|
+| `junk` | link farms, fake giveaways, phishing, crypto/WhatsApp/Telegram bait | propose reject |
+| `impersonation` | author name copies the channel, "message me on Telegram" | propose reject, tell the user |
+| `toxic` | harassment, slurs, threats | propose reject |
+| `question` | a question to the creator | leave held, show to the user, candidate for a reply |
+| `lead` | buying intent, price or availability questions, collaboration requests | leave held, show to the user, never act on it |
+| `criticism` | negative but genuine | publish, never reject |
+| `praise` / `neutral` | positive or plain | publish |
+
+Use the label `junk`, not `spam`. `--status spam` is the classification of
+YouTube. The label is your decision. If you are not sure about the label of a
+comment, leave the comment held. Put it in the "needs you" list.
+
+Hard rules:
+
+- Never ban.
+- When in doubt, leave the comment held.
+- Never reject genuine criticism or negative feedback.
+- Never reject a comment only because it is negative about the channel.
+- For each reject that you propose, give the line in the policy or the signal
+  that is the reason.
+
+**Pass all ids to one command.** `comments.setModerationStatus` costs 50 units
+per call. The CLI sends 50 ids per call. A loop with one command per id costs
+50 units per comment. After 200 comments, that loop uses the full 10,000-unit
+daily budget.
+
+Undo: the API cannot list rejected comments. To restore a rejected comment:
+
+1. Read its id from `moderation-log.jsonl`.
+2. Run `comments publish <id>` (preview, then `--execute`).
+
+The YouTube documentation does not say if YouTube accepts this. Report the
+result to the user.
+
+Reply triage is a separate pass on published comments:
+
+1. Run `ytstudio comments list --unanswered -o json`.
+2. Write draft replies in the brand voice (`profile brand show`).
+3. Preview each reply with `comments reply <id> -t "..."`.
+4. Show the previews to the user.
+5. Post each reply with `--execute`.
 
 ### livestreams - broadcast lifecycle
 
@@ -360,7 +450,8 @@ resetting at midnight Pacific. Rough costs:
 | Read (list/show videos, comments, playlists; analytics) | ~1 unit |
 | Caption list (`videos captions`) | ~50 units |
 | Caption download (`videos transcript`) | ~200 units |
-| Write (update video, moderate comment, playlist insert/reorder, schedule broadcast) | ~50 units |
+| Write (update video, playlist insert/reorder, schedule broadcast, reply) | ~50 units |
+| Comment moderation (`comments publish/reject`) | ~50 units per call of up to 50 ids |
 | Search (`playlists add --from-search`) | ~100 units/call |
 | Upload (`videos upload`) | ~1600 units |
 
