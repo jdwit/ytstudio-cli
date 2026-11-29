@@ -51,6 +51,17 @@ class TestDuplicates:
         )
         assert dups == {"b": "a"}
 
+    def test_earlier_copy_from_same_author_after_other_author(self):
+        # Order [B v1, A v1, A v1]: the second A copy points to the first A copy, not to B.
+        dups = duplicate_map(
+            [
+                _c("b1", "join my telegram for signals", "v1", "UC_b", "2026-01-01T00:00:00Z"),
+                _c("a1", "join my telegram for signals", "v1", "UC_a", "2026-01-02T00:00:00Z"),
+                _c("a2", "join my telegram for signals", "v1", "UC_a", "2026-01-03T00:00:00Z"),
+            ]
+        )
+        assert dups == {"a2": "a1"}
+
     def test_different_authors_same_video_not_flagged(self):
         dups = duplicate_map(
             [

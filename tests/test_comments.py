@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
+import httplib2
 import pytest
 from googleapiclient.errors import HttpError
 from typer.testing import CliRunner
@@ -152,14 +153,14 @@ class TestCommentsList:
         result = runner.invoke(app, ["comments", "list", "-o", "json"])
 
         rows = {r["id"]: r for r in json.loads(result.stdout)}
-        assert rows["s1"]["has_link"] and rows["s1"]["off_channel_link"]
+        assert rows["s1"]["has_link"] and rows["s1"]["off_youtube_link"]
         assert rows["s1"]["link_hosts"] == ["scam.example.com"]
         assert rows["s1"]["duplicate_of"] is None
         assert rows["s2"]["duplicate_of"] == "s1"
         assert rows["s1"]["author_channel_id"] == "UC_a"
         assert rows["imp"]["impersonation_suspect"] is True
         assert rows["own"]["impersonation_suspect"] is False
-        assert rows["yt"]["has_link"] and not rows["yt"]["off_channel_link"]
+        assert rows["yt"]["has_link"] and not rows["yt"]["off_youtube_link"]
 
     def test_comments_disabled(self, mock_auth):
         mock_auth.commentThreads.return_value.list.return_value.execute.side_effect = Exception(
@@ -249,6 +250,74 @@ class TestModerationPreview:
         assert "Spammer" in result.stdout
         assert "buy followers" in result.stdout
 
+    def test_resolves_reply_ids_by_comment_id(self, mock_auth, profile):
+        reply = {
+            "id": "reply1",
+            "snippet": {
+                "authorDisplayName": "Replier",
+                "authorChannelId": {"value": "UC_r"},
+                "textOriginal": "a reply text",
+                "videoId": "vid1",
+            },
+        }
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": []})
+        _route(
+            mock_auth.comments.return_value.list,
+            lambda kw: {"items": [reply] if "reply1" in kw["id"].split(",") else []},
+        )
+
+        result = runner.invoke(app, ["comments", "reject", "reply1"])
+
+        assert result.exit_code == 0
+        assert "Replier" in result.stdout
+        kwargs = mock_auth.comments.return_value.list.call_args.kwargs
+        assert kwargs["id"] == "reply1"
+        # The held and spam queues are not read when id lookups find everything.
+        statuses = [
+            c.kwargs.get("moderationStatus")
+            for c in mock_auth.commentThreads.return_value.list.call_args_list
+        ]
+        assert statuses == [None]
+
+    def test_held_queue_fallback_paginates(self, mock_auth, profile):
+        pages = {
+            None: {"items": [_thread(f"h{i}") for i in range(100)], "nextPageToken": "p2"},
+            "p2": {"items": [_thread("target", "found on page two", "Late")]},
+        }
+
+        def threads(kw):
+            if kw.get("moderationStatus") == "heldForReview":
+                return pages[kw.get("pageToken")]
+            return {"items": []}
+
+        _route(mock_auth.commentThreads.return_value.list, threads)
+        _route(mock_auth.comments.return_value.list, lambda kw: {"items": []})
+
+        result = runner.invoke(app, ["comments", "reject", "target"])
+
+        assert result.exit_code == 0
+        assert "found on page two" in result.stdout
+        tokens = [
+            c.kwargs.get("pageToken")
+            for c in mock_auth.commentThreads.return_value.list.call_args_list
+            if c.kwargs.get("moderationStatus") == "heldForReview"
+        ]
+        assert tokens == [None, "p2"]
+
+    def test_preview_flags_impersonation(self, mock_auth, profile):
+        fake = _thread("fake1", "dm me on telegram", "@TestChannel", "UC_fake")
+        _route(mock_auth.commentThreads.return_value.list, lambda kw: {"items": [fake]})
+
+        result = runner.invoke(app, ["comments", "reject", "fake1"])
+
+        assert result.exit_code == 0
+        assert "impersonation?" in result.stdout
+
+    def test_lookups_ask_for_plain_text(self, mock_auth, profile):
+        runner.invoke(app, ["comments", "reject", "UgwComment123"])
+        kwargs = mock_auth.commentThreads.return_value.list.call_args.kwargs
+        assert kwargs["textFormat"] == "plainText"
+
     def test_resolves_from_log_for_undo(self, mock_auth, profile):
         config.append_moderation_log(
             [{"phase": "intent", "id": "gone1", "author": "Was Rejected", "text": "oops"}]
@@ -308,8 +377,8 @@ class TestModerationExecute:
         phases = [r["phase"] for r in config.read_moderation_log()]
         assert phases == ["intent", "applied"]
 
-    def test_partial_failure_reports_applied_and_unapplied(self, mock_auth, profile):
-        ids = [f"c{i}" for i in range(120)]
+    def _run_with_failure(self, mock_auth, error, n_ids=120):
+        ids = [f"c{i}" for i in range(n_ids)]
         _route(
             mock_auth.commentThreads.return_value.list,
             lambda kw: {"items": [_thread(i) for i in kw["id"].split(",")]},
@@ -318,21 +387,64 @@ class TestModerationExecute:
 
         def set_status(**kwargs):
             calls.append(kwargs["id"].split(","))
-            return _request(_http_error() if len(calls) == 2 else {})
+            return _request(error if len(calls) == 2 else {})
 
         mock_auth.comments.return_value.setModerationStatus.side_effect = set_status
-
         result = runner.invoke(app, ["comments", "reject", *ids, "--execute"])
+        return result, calls
+
+    @staticmethod
+    def _section(stdout, header):
+        # The ids after a report header. Rich can wrap them over several lines.
+        lines = stdout.splitlines()
+        i = next(n for n, line in enumerate(lines) if header in line)
+        ids = []
+        for line in lines[i + 1 :]:
+            if "comment(s)" in line or line.startswith("Log:"):
+                break
+            ids += line.split()
+        return ids
+
+    def test_5xx_batch_is_status_unknown(self, mock_auth, profile):
+        result, calls = self._run_with_failure(mock_auth, _http_error(500))
 
         assert result.exit_code == 1
         assert [len(c) for c in calls] == [50, 50]  # third batch never sent
         assert "50 comment(s) rejected" in result.stdout
-        assert "70 comment(s) are not rejected" in result.stdout
         assert "HTTP 500 backendError" in result.stdout
-        assert "c50" in result.stdout and "c119" in result.stdout
+        unknown = self._section(result.stdout, "50 comment(s) have status unknown, check")
+        assert unknown == [f"c{i}" for i in range(50, 100)]
+        unapplied = self._section(result.stdout, "20 comment(s) are not rejected")
+        assert unapplied == [f"c{i}" for i in range(100, 120)]
         log = config.read_moderation_log()
         assert sum(r["phase"] == "applied" for r in log) == 50
-        assert sum(r["phase"] == "failed" for r in log) == 50
+        assert sum(r["phase"] == "unknown" for r in log) == 50
+
+    def test_4xx_batch_is_not_applied(self, mock_auth, profile):
+        result, _ = self._run_with_failure(mock_auth, _http_error(400, "invalidParameter"))
+
+        assert result.exit_code == 1
+        assert "status unknown" not in result.stdout
+        unapplied = self._section(result.stdout, "70 comment(s) are not rejected")
+        assert unapplied == [f"c{i}" for i in range(50, 120)]
+        assert sum(r["phase"] == "failed" for r in config.read_moderation_log()) == 50
+
+    @pytest.mark.parametrize(
+        "error", [TimeoutError("timed out"), ConnectionResetError("reset"), OSError("down")]
+    )
+    def test_network_error_mid_batch_still_reports(self, mock_auth, profile, error):
+        result, calls = self._run_with_failure(mock_auth, error)
+
+        assert result.exit_code == 1
+        assert len(calls) == 2
+        assert "50 comment(s) rejected" in result.stdout
+        assert "50 comment(s) have status unknown, check" in result.stdout
+        assert "20 comment(s) are not rejected" in result.stdout
+
+    def test_httplib2_error_mid_batch_still_reports(self, mock_auth, profile):
+        result, _ = self._run_with_failure(mock_auth, httplib2.ServerNotFoundError("no host"))
+        assert result.exit_code == 1
+        assert "50 comment(s) have status unknown, check" in result.stdout
 
     def test_duplicate_ids_sent_once(self, mock_auth, profile):
         runner.invoke(app, ["comments", "publish", "UgwComment123", "UgwComment123", "--execute"])
