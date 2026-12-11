@@ -36,6 +36,8 @@ command line.
 - Comments moderation: list, reply, approve, reject, and ban from the CLI.
 - Channel analytics queries via the YouTube Analytics API.
 - Playlists: bulk-add by search and reorder by views with one command.
+- MCP server: read videos, comments, transcripts and analytics from Claude Desktop, Cursor or any
+  other MCP client.
 - Agentic authoring: use your LLM to write descriptions and edit metadata, based on the actual
   video transcript and guided by a per-channel tone of voice.
 
@@ -48,6 +50,53 @@ See the [full documentation](https://jdwit.github.io/ytstudio-cli/) for installa
 This repo includes a harness-agnostic [agent skill](skills/ytstudio/SKILL.md) that
 teaches any skill-aware AI agent to operate a channel through this CLI, following
 the open [SKILL standard](https://agentskills.io).
+
+## MCP server
+
+`ytstudio mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server over
+stdio. MCP clients such as Claude Desktop or Cursor can then use the channel data as
+tools. The server uses the same OAuth credentials as the CLI, so run `ytstudio init` and
+`ytstudio login` first.
+
+The server is an optional extra:
+
+```bash
+uv tool install 'ytstudio-cli[mcp]'
+```
+
+Add it to the client config. For Claude Desktop this is `claude_desktop_config.json`; most other
+clients use the same `mcpServers` format:
+
+```json
+{
+  "mcpServers": {
+    "ytstudio": {
+      "command": "ytstudio",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If the client cannot find `ytstudio` on its `PATH`, use the full path from `which ytstudio`. To
+pin a channel profile, add `"env": {"YTSTUDIO_PROFILE": "<name>"}`.
+
+| Tool | What it does |
+|---|---|
+| `list_videos` | List videos with views, likes, comments and privacy |
+| `get_video` | Full metadata of one video |
+| `get_transcript` | Captions of one video as plain text |
+| `list_comments` | Comments on the channel or one video; published, held or spam |
+| `channel_analytics` | Channel totals for the last N days, compared to the N days before |
+| `video_analytics` | Analytics of one video for the last N days |
+| `query_analytics` | Custom YouTube Analytics report with any metrics and dimensions |
+| `list_analytics_metrics` | Metric names for `query_analytics` |
+| `list_analytics_dimensions` | Dimension names for `query_analytics` |
+| `update_video` | Change title, description or tags (preview unless `execute` is true) |
+| `reply_to_comment` | Reply to a comment (preview unless `execute` is true) |
+
+The write tools follow the CLI's dry-run rule: without `execute: true` they only return a
+preview.
 
 ## Development
 

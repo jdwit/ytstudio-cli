@@ -58,6 +58,24 @@ def status():
     get_status()
 
 
+@app.command()
+def mcp():
+    """Run an MCP server over stdio, for AI agents (needs the mcp extra)"""
+    try:
+        from ytstudio.mcp_server import run  # noqa: PLC0415 - optional extra
+    except ModuleNotFoundError as error:
+        if not (error.name or "").startswith("mcp"):
+            raise
+        # stdout belongs to the MCP client; report on stderr.
+        typer.echo(
+            "The MCP server needs the mcp extra. Install it with: "
+            "uv tool install 'ytstudio-cli[mcp]'",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+    run()
+
+
 _update_state = {"registered": False}
 
 
@@ -75,6 +93,7 @@ def _show_update_notification():
 
 @app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     show_version: bool = typer.Option(False, "--version", "-v", help="Show version"),
 ):
     """ytstudio - Manage your YouTube channel from the terminal"""
@@ -84,7 +103,8 @@ def main(
 
     migrate_legacy_credentials()
 
-    if not _update_state["registered"]:
+    # The update notice prints to stdout, which is the MCP wire for 'mcp'.
+    if ctx.invoked_subcommand != "mcp" and not _update_state["registered"]:
         atexit.register(_show_update_notification)
         _update_state["registered"] = True
 

@@ -23,6 +23,7 @@ $ ytstudio [OPTIONS] COMMAND [ARGS]...
 * `init`: Initialize with Google OAuth credentials
 * `login`: Authenticate with YouTube via OAuth
 * `status`: Show current authentication status
+* `mcp`: Run an MCP server over stdio, for AI...
 * `videos`: Video management commands
 * `analytics`: Analytics commands
 * `comments`: Comment commands
@@ -68,6 +69,20 @@ Show current authentication status
 
 ```console
 $ ytstudio status [OPTIONS]
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+## `ytstudio mcp`
+
+Run an MCP server over stdio, for AI agents (needs the mcp extra)
+
+**Usage**:
+
+```console
+$ ytstudio mcp [OPTIONS]
 ```
 
 **Options**:
